@@ -14,8 +14,8 @@ Sans AI is a substitution cipher whose key ships with every document. Each chara
   - each drawn glyph is recognised by its outline, in the order it is drawn.
 - **Social text.** The text is ordered with the bidi algorithm, zero-width padding is removed, and Cyrillic look-alike letters are mapped back to Latin. Words that are genuinely Cyrillic, and genuine right-to-left text, are left as they are.
 
-The template fonts are not included in this repository. On first use they are downloaded from the Chrome Web Store copy of the extension and cached in `~/.cache/scrape-sans-ai/templates`.
 The template fonts are not included in this repository. On first use they are downloaded from the Chrome Web Store copy of the extension and cached in the user cache directory (`~/.cache/scrape-sans-ai/templates` on Linux).
+
 ## Install
 
 ```sh
