@@ -47,3 +47,7 @@ scrape-sans-ai fetch-templates                    # download the templates ahead
 ## Note
 
 This tool deliberately undoes protection that authors chose to opt out of AI scraping.
+
+## License
+
+[MIT](LICENSE)
