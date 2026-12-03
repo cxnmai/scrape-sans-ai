@@ -4,25 +4,24 @@
 //! rotating contour start points, splitting segments at their midpoints, and jittering every
 //! point by up to 2 font units. None of that moves the drawn curve by more than the jitter,
 //! so sampling outlines densely and comparing the point clouds identifies each glyph.
+//!
+//! Each glyph takes its nearest template letter, accepted only within `CONFIDENT`: the right
+//! letter sits a few font units away and every other one tens of units away. Matching glyphs
+//! independently (rather than as a one-to-one assignment) also handles fonts that draw one
+//! letter with several glyphs, e.g. substitution alternates.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
 use anyhow::{Context, Result};
-use pathfinding::kuhn_munkres::kuhn_munkres_min;
-use pathfinding::matrix::Matrix;
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 /// Font units between outline samples.
 const SAMPLE_STEP: f64 = 6.0;
 /// Font units; jitter moves curve extremes by about 2.
 const BBOX_TOLERANCE: f64 = 15.0;
-/// Largest symmetric chamfer distance (font units) accepted as a confident match.
-pub const CONFIDENT: f64 = 12.0;
-/// Cost of pairs ruled out by the bounding-box prefilter.
-const UNRELATED: f64 = 1e6;
-/// Fixed-point scale for the integer Hungarian solver.
-const COST_SCALE: f64 = 1000.0;
+/// Largest symmetric chamfer distance (font units) accepted as a match.
+const CONFIDENT: f64 = 12.0;
 
 pub fn is_private_use(c: char) -> bool {
     ('\u{E000}'..'\u{F900}').contains(&c)
@@ -51,25 +50,29 @@ impl Cloud {
         self.bbox.iter().zip(&other.bbox).all(|(a, b)| (a - b).abs() < BBOX_TOLERANCE)
     }
 
-    /// Mean distance from each of our points to the nearest point of `other`.
-    fn mean_distance_to(&self, other: &Cloud) -> f64 {
-        let total: f64 = self
-            .points
-            .iter()
-            .map(|&[x, y]| {
-                other
-                    .points
-                    .iter()
-                    .map(|&[ox, oy]| (x - ox) * (x - ox) + (y - oy) * (y - oy))
-                    .fold(f64::INFINITY, f64::min)
-                    .sqrt()
-            })
-            .sum();
-        total / self.points.len() as f64
+    /// Mean distance from each of our points to the nearest point of `other`, or `None` once
+    /// it is certain to exceed `limit`.
+    fn mean_distance_within(&self, other: &Cloud, limit: f64) -> Option<f64> {
+        let budget = limit * self.points.len() as f64;
+        let mut total = 0.0;
+        for &[x, y] in &self.points {
+            total += other
+                .points
+                .iter()
+                .map(|&[ox, oy]| (x - ox) * (x - ox) + (y - oy) * (y - oy))
+                .fold(f64::INFINITY, f64::min)
+                .sqrt();
+            if total > budget {
+                return None;
+            }
+        }
+        Some(total / self.points.len() as f64)
     }
 
-    fn chamfer(&self, other: &Cloud) -> f64 {
-        self.mean_distance_to(other) + other.mean_distance_to(self)
+    /// Symmetric chamfer distance, if it is within `limit`.
+    fn chamfer_within(&self, other: &Cloud, limit: f64) -> Option<f64> {
+        let forward = self.mean_distance_within(other, limit)?;
+        Some(forward + other.mean_distance_within(self, limit - forward)?)
     }
 }
 
@@ -168,67 +171,69 @@ impl Template {
         }
         Ok(Template { chars, clouds })
     }
+
+    /// The template letter nearest to `cloud`, if within `CONFIDENT`.
+    fn nearest(&self, cloud: &Cloud) -> Option<(char, f64)> {
+        self.clouds
+            .iter()
+            .zip(&self.chars)
+            .filter(|(reference, _)| cloud.near(reference))
+            .filter_map(|(reference, &c)| Some((c, cloud.chamfer_within(reference, CONFIDENT)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
 }
 
 pub struct Match<K> {
+    /// Glyphs recognised as template letters.
     pub chars: HashMap<K, char>,
-    /// Largest per-glyph distance among the assignments, in font units.
-    pub worst: f64,
-    /// Glyphs matched within `CONFIDENT`, out of `glyphs` inked glyphs offered.
-    confident: usize,
-    glyphs: usize,
+    /// Offered glyphs that match no template letter.
+    pub unmatched: usize,
+    /// Index of the template the glyphs were matched against.
+    pub template: usize,
 }
 
 impl<K> Match<K> {
     /// Whether the font is a Sans AI cipher rather than some other font that happens to use
     /// private-use code points (icon fonts): nearly every glyph must be a template letter.
     pub fn is_cipher(&self) -> bool {
-        self.glyphs > 0 && self.confident * 10 >= self.glyphs * 9
+        !self.chars.is_empty() && self.unmatched * 10 <= self.chars.len() + self.unmatched
     }
 }
 
-/// Assign each glyph outline a template character, choosing the template that fits best.
-///
-/// The cipher is a bijection, so the assignment is solved jointly (Hungarian algorithm)
-/// instead of taking each glyph's nearest template character independently.
-pub fn identify<K: Eq + Hash + Clone>(clouds: Vec<(K, Cloud)>, templates: &[Template]) -> Match<K> {
-    let mut best: Option<(f64, &Template, Vec<usize>, Vec<f64>)> = None;
-    for template in templates {
-        let rows = clouds.len();
-        let columns = template.chars.len().max(rows); // padding columns stand for "no match"
-        let mut cost = vec![UNRELATED; rows * columns];
-        for (i, (_, cloud)) in clouds.iter().enumerate() {
-            for (j, reference) in template.clouds.iter().enumerate() {
-                if cloud.near(reference) {
-                    cost[i * columns + j] = cloud.chamfer(reference);
+/// Recognise glyph outlines as template letters, choosing the template that fits best.
+/// A template is abandoned as soon as too many glyphs fail it to pass `Match::is_cipher`.
+pub fn identify<K: Eq + Hash>(clouds: Vec<(K, Cloud)>, templates: &[Template]) -> Match<K> {
+    let total = clouds.len();
+    let mut best: Option<(usize, f64, usize, Vec<Option<char>>)> = None;
+    'templates: for (index, template) in templates.iter().enumerate() {
+        let (mut unmatched, mut cost, mut found) = (0, 0.0, Vec::with_capacity(total));
+        for (_, cloud) in &clouds {
+            match template.nearest(cloud) {
+                Some((c, distance)) => {
+                    cost += distance;
+                    found.push(Some(c));
+                }
+                None => {
+                    unmatched += 1;
+                    if unmatched * 10 > total {
+                        continue 'templates;
+                    }
+                    found.push(None);
                 }
             }
         }
-        let fixed = cost.iter().map(|c| (c * COST_SCALE) as i64).collect();
-        let (total, assignment) = if rows == 0 {
-            (0, Vec::new())
-        } else {
-            kuhn_munkres_min(&Matrix::from_vec(rows, columns, fixed).expect("matrix dimensions"))
-        };
-        let total = total as f64 / COST_SCALE;
-        if best.as_ref().is_none_or(|(score, ..)| total < *score) {
-            best = Some((total, template, assignment, cost));
+        if best.as_ref().is_none_or(|b| unmatched < b.0 || (unmatched == b.0 && cost < b.1)) {
+            best = Some((unmatched, cost, index, found));
         }
     }
-    let Some((_, template, assignment, cost)) = best else {
-        return Match { chars: HashMap::new(), worst: UNRELATED, confident: 0, glyphs: clouds.len() };
+    let Some((unmatched, _, template, found)) = best else {
+        return Match { chars: HashMap::new(), unmatched: total, template: 0 };
     };
-    let columns = template.chars.len().max(clouds.len());
-    let mut chars = HashMap::new();
-    let mut worst: f64 = 0.0;
-    let mut confident = 0;
-    for (i, &j) in assignment.iter().enumerate() {
-        let c = cost[i * columns + j];
-        worst = worst.max(c);
-        confident += usize::from(c <= CONFIDENT);
-        if c < UNRELATED {
-            chars.insert(clouds[i].0.clone(), template.chars[j]);
-        }
-    }
-    Match { chars, worst, confident, glyphs: clouds.len() }
+    let chars = clouds.into_iter().zip(found).filter_map(|((key, _), c)| Some((key, c?))).collect();
+    Match { chars, unmatched, template }
+}
+
+/// Recognise glyph outlines against one known template, without giving up on misses.
+pub fn identify_in<K: Eq + Hash>(clouds: Vec<(K, Cloud)>, template: &Template) -> HashMap<K, char> {
+    clouds.into_iter().filter_map(|(key, cloud)| Some((key, template.nearest(&cloud)?.0))).collect()
 }

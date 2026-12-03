@@ -1,23 +1,22 @@
 //! Undo Sans AI's text-level perturbation (social mode, and the text inside web embeds).
 //!
 //! The extension:
+//! * stores runs of characters reversed inside bidi overrides so they still display in
+//!   order (undone by laying the text out, see `bidi`),
 //! * inserts 1-3 zero-width characters between adjacent "simple" characters,
-//! * stores runs of 2-4 characters reversed inside LRI RLO … PDF PDI so they still display
-//!   in order,
 //! * in social mode, swaps Latin letters for Cyrillic look-alikes.
 
-const LRI: char = '\u{2066}';
-const RLO: char = '\u{202E}';
-const PDF: char = '\u{202C}';
-const PDI: char = '\u{2069}';
+use crate::bidi;
 
 fn is_zero_width(c: char) -> bool {
     matches!(c, '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{2063}' | '\u{034F}')
 }
 
 /// Characters the extension treats as "simple" (Latin/Cyrillic/Greek/Armenian/Cherokee
-/// letters, digits, ASCII punctuation). Zero-width padding only ever sits between two of
-/// them, which keeps legitimate joiners such as those inside emoji sequences intact.
+/// letters, digits, ASCII punctuation). It pads only between two of them, but reordering a run
+/// can carry a pad (attached to its preceding letter) next to a space, so a pad touching a
+/// simple character on either side is padding. Joiners inside emoji sequences or
+/// Arabic/Indic words touch neither and survive.
 fn is_simple(c: char) -> bool {
     c.is_ascii_alphanumeric()
         || c.is_ascii_punctuation()
@@ -42,31 +41,6 @@ fn homoglyph(c: char) -> Option<char> {
     })
 }
 
-/// Re-reverse RLO … PDF runs. Platforms sometimes drop the isolates but keep the override,
-/// so LRI and PDI are optional.
-fn unwind_reversed_runs(text: &str) -> Vec<char> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = Vec::with_capacity(chars.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let end = (chars[i] == RLO).then(|| chars[i + 1..].iter().position(|&c| c == PDF)).flatten();
-        let Some(length) = end else {
-            out.push(chars[i]);
-            i += 1;
-            continue;
-        };
-        if out.last() == Some(&LRI) {
-            out.pop();
-        }
-        out.extend(chars[i + 1..i + 1 + length].iter().rev().filter(|&&c| !is_zero_width(c)));
-        i += length + 2;
-        if chars.get(i) == Some(&PDI) {
-            i += 1;
-        }
-    }
-    out
-}
-
 fn strip_padding(chars: &[char]) -> Vec<char> {
     let mut out = Vec::with_capacity(chars.len());
     let mut i = 0;
@@ -77,7 +51,7 @@ fn strip_padding(chars: &[char]) -> Vec<char> {
             continue;
         }
         let end = i + chars[i..].iter().take_while(|&&c| is_zero_width(c)).count();
-        let padded = out.last().is_some_and(|&c| is_simple(c)) && chars.get(end).is_some_and(|&c| is_simple(c));
+        let padded = out.last().is_some_and(|&c| is_simple(c)) || chars.get(end).is_some_and(|&c| is_simple(c));
         if !padded {
             out.extend_from_slice(&chars[i..end]);
         }
@@ -108,6 +82,12 @@ fn latinize(chars: Vec<char>) -> String {
     out
 }
 
+/// Remove zero-width padding and Cyrillic look-alikes from text already in reading order.
+pub fn clean(text: &str) -> String {
+    latinize(strip_padding(&text.chars().collect::<Vec<_>>()))
+}
+
+/// Plain text (no cipher font): lay it out, then clean it.
 pub fn unperturb(text: &str) -> String {
-    latinize(strip_padding(&unwind_reversed_runs(text)))
+    bidi::render(&text.chars().map(|c| (c, None)).collect::<Vec<_>>(), &[])
 }

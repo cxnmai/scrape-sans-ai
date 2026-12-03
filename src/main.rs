@@ -1,8 +1,10 @@
 //! Recover plain text from Sans AI-obscured PDFs, web embeds and social posts.
 
+mod bidi;
 mod glyphs;
 mod pdf;
 mod perturb;
+mod shaping;
 mod sources;
 mod templates;
 mod web;
@@ -58,11 +60,12 @@ fn decode(data: &[u8], location: Option<&str>, font: Option<&str>, template_dir:
     let text = String::from_utf8_lossy(data);
     if let Some(font) = font {
         let (font_bytes, _) = sources::read(font, None)?;
-        let Some(table) = web::cipher_table(&font_bytes, &templates()?, font)? else {
+        let Some(cipher) = shaping::CipherFont::load(font_bytes, &templates()?, font)? else {
             bail!("{font} is not a Sans AI cipher font");
         };
-        let text: String = text.chars().map(|c| *table.get(&c).unwrap_or(&c)).collect();
-        return Ok(perturb::unperturb(&text));
+        let mut styled = Vec::new();
+        bidi::style(&text, Some((0, &cipher)), &mut styled);
+        return Ok(bidi::render(&styled, &[cipher]));
     }
     if HTML.is_match(&text) {
         return web::decode_html(&text, location, &templates()?);

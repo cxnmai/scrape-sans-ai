@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use lopdf::{Dictionary, Document, Encoding, Object};
 use ttf_parser::{Face, GlyphId};
 
-use crate::glyphs::{CONFIDENT, Template, identify, is_private_use, outline_cloud};
+use crate::glyphs::{Template, identify, is_private_use, outline_cloud};
 
 type Matrix = [f64; 6];
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -382,8 +382,8 @@ pub fn decode_pdf(data: &[u8], templates: &[Template]) -> Result<String> {
         if !matched.is_cipher() {
             continue;
         }
-        if matched.worst > CONFIDENT {
-            eprintln!("warning: {}: weakest glyph match is {:.1} font units off", font.name, matched.worst);
+        if matched.unmatched > 0 {
+            eprintln!("warning: {}: {} glyphs match no template letter", font.name, matched.unmatched);
         }
         maps.insert(index, matched.chars);
     }
@@ -395,7 +395,7 @@ pub fn decode_pdf(data: &[u8], templates: &[Template]) -> Result<String> {
             let text = match maps.get(&glyph.font) {
                 Some(map) => match map.get(&glyph.gid) {
                     Some(c) => c.to_string(),
-                    None => continue,
+                    None => '\u{FFFD}'.to_string(),
                 },
                 None => glyph.text,
             };

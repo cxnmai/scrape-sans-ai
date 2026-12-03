@@ -10,10 +10,12 @@ clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
 ego-tree = "0.11.1"
 lopdf = "0.47.0"
-pathfinding = "4.17.0"
 regex = "1.13.2"
+rustybuzz = "0.20.1"
 scraper = "0.29.0"
 ttf-parser = "0.25.1"
+unicode-bidi = "0.3.18"
+unicode-segmentation = "1.13.3"
 ureq = "3.5.2"
 url = "2.5.9"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
