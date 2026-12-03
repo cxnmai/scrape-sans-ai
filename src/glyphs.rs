@@ -174,6 +174,17 @@ pub struct Match<K> {
     pub chars: HashMap<K, char>,
     /// Largest per-glyph distance among the assignments, in font units.
     pub worst: f64,
+    /// Glyphs matched within `CONFIDENT`, out of `glyphs` inked glyphs offered.
+    confident: usize,
+    glyphs: usize,
+}
+
+impl<K> Match<K> {
+    /// Whether the font is a Sans AI cipher rather than some other font that happens to use
+    /// private-use code points (icon fonts): nearly every glyph must be a template letter.
+    pub fn is_cipher(&self) -> bool {
+        self.glyphs > 0 && self.confident * 10 >= self.glyphs * 9
+    }
 }
 
 /// Assign each glyph outline a template character, choosing the template that fits best.
@@ -205,17 +216,19 @@ pub fn identify<K: Eq + Hash + Clone>(clouds: Vec<(K, Cloud)>, templates: &[Temp
         }
     }
     let Some((_, template, assignment, cost)) = best else {
-        return Match { chars: HashMap::new(), worst: UNRELATED };
+        return Match { chars: HashMap::new(), worst: UNRELATED, confident: 0, glyphs: clouds.len() };
     };
     let columns = template.chars.len().max(clouds.len());
     let mut chars = HashMap::new();
     let mut worst: f64 = 0.0;
+    let mut confident = 0;
     for (i, &j) in assignment.iter().enumerate() {
         let c = cost[i * columns + j];
         worst = worst.max(c);
+        confident += usize::from(c <= CONFIDENT);
         if c < UNRELATED {
             chars.insert(clouds[i].0.clone(), template.chars[j]);
         }
     }
-    Match { chars, worst }
+    Match { chars, worst, confident, glyphs: clouds.len() }
 }

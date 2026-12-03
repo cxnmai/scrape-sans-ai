@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use regex::Regex;
 
@@ -58,7 +58,9 @@ fn decode(data: &[u8], location: Option<&str>, font: Option<&str>, template_dir:
     let text = String::from_utf8_lossy(data);
     if let Some(font) = font {
         let (font_bytes, _) = sources::read(font, None)?;
-        let table = web::cipher_table(&font_bytes, &templates()?, font)?;
+        let Some(table) = web::cipher_table(&font_bytes, &templates()?, font)? else {
+            bail!("{font} is not a Sans AI cipher font");
+        };
         let text: String = text.chars().map(|c| *table.get(&c).unwrap_or(&c)).collect();
         return Ok(perturb::unperturb(&text));
     }

@@ -357,7 +357,8 @@ pub fn decode_pdf(data: &[u8], templates: &[Template]) -> Result<String> {
         pages.push(interpreter.glyphs);
     }
 
-    // A font is a cipher if it is a Sans AI font or its ToUnicode points into the private-use area.
+    // Candidate ciphers: Sans AI fonts, or fonts whose ToUnicode points into the private-use area.
+    // A candidate is confirmed only if its glyphs really are template letters.
     let mut cipher_gids: HashMap<usize, BTreeSet<u16>> = HashMap::new();
     for glyph in pages.iter().flatten() {
         let font = &fonts[glyph.font];
@@ -369,9 +370,18 @@ pub fn decode_pdf(data: &[u8], templates: &[Template]) -> Result<String> {
     for (index, gids) in cipher_gids {
         let font = &fonts[index];
         let program = font.program.as_deref().unwrap_or_default();
-        let face = Face::parse(program, 0).with_context(|| format!("parsing embedded font {}", font.name))?;
+        let face = match Face::parse(program, 0) {
+            Ok(face) => face,
+            Err(error) => {
+                eprintln!("warning: {}: cannot parse embedded font: {error}", font.name);
+                continue;
+            }
+        };
         let clouds = gids.into_iter().filter_map(|gid| Some((gid, outline_cloud(&face, GlyphId(gid))?))).collect();
         let matched = identify(clouds, templates);
+        if !matched.is_cipher() {
+            continue;
+        }
         if matched.worst > CONFIDENT {
             eprintln!("warning: {}: weakest glyph match is {:.1} font units off", font.name, matched.worst);
         }
